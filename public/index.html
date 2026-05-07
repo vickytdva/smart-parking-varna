@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Smart Parking System</title>
+
+  <style>
+    body {
+      margin: 0;
+      font-family: Arial, sans-serif;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      background: #f4f6f8;
+    }
+
+    #dashboard {
+      background: #0f172a;
+      color: #e5e7eb;
+      padding: 16px;
+      box-shadow: 0 3px 10px rgba(0,0,0,0.25);
+    }
+
+    #status {
+      font-size: 18px;
+      font-weight: bold;
+      margin-bottom: 6px;
+      color: #ffffff;
+    }
+
+    #info {
+      font-size: 14px;
+      opacity: 0.9;
+      max-width: 850px;
+      line-height: 1.4;
+    }
+
+    #stats {
+      margin-top: 12px;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+
+    .statCard {
+      background: rgba(255,255,255,0.08);
+      padding: 10px;
+      border-radius: 8px;
+      text-align: center;
+    }
+
+    .statNumber {
+      font-size: 20px;
+      font-weight: bold;
+      margin-top: 4px;
+    }
+
+    #historyBox {
+      margin-top: 12px;
+      background: rgba(255,255,255,0.06);
+      padding: 10px;
+      border-radius: 8px;
+    }
+
+    #history {
+      margin: 0;
+      padding-left: 18px;
+      max-height: 90px;
+      overflow-y: auto;
+      font-size: 12px;
+    }
+
+    #map {
+      flex: 1;
+      width: 100%;
+    }
+  </style>
+</head>
+
+<body>
+
+<div id="dashboard">
+  <div id="status">System initializing...</div>
+
+  <div id="info">
+    Smart Parking System is a web-based smart city prototype that simulates
+    real-time parking space detection. Parking spot coordinates are stored in
+    a MySQL database and displayed on Google Maps. Each new simulation round
+    generates a different route, and the vehicle moves smoothly between
+    parking spaces.
+  </div>
+
+  <div id="stats">
+    <div class="statCard">
+      Total Spots
+      <div class="statNumber" id="totalSpots">0</div>
+    </div>
+
+    <div class="statCard">
+      Occupied
+      <div class="statNumber" id="occupiedSpots">0</div>
+    </div>
+
+    <div class="statCard">
+      Free
+      <div class="statNumber" id="freeSpots">0</div>
+    </div>
+
+    <div class="statCard">
+      Occupancy
+      <div class="statNumber" id="occupancyRate">0%</div>
+    </div>
+  </div>
+
+  <div id="historyBox">
+    <b>Activity Log</b>
+    <ul id="history"></ul>
+  </div>
+</div>
+
+<div id="map"></div>
+
+<script>
+let map;
+let spots = [];
+let car;
+let path = [];
+let currentSpot = null;
+
+const center = { lat: 43.210690, lng: 27.917836 };
+
+async function initMap() {
+  map = new google.maps.Map(document.getElementById("map"), {
+    zoom: 20,
+    center: center
+  });
+
+  await loadSpots();
+  buildPath();
+  createCar();
+  moveCar();
+
+  setStatus("System running - smooth simulation started");
+}
+
+async function loadSpots() {
+  const res = await fetch("/spots");
+  spots = await res.json();
+
+  spots.forEach(s => {
+    s.occupied = false;
+
+    s.rect = new google.maps.Rectangle({
+      map,
+      strokeColor: "green",
+      fillColor: "green",
+      fillOpacity: 0.5,
+      strokeWeight: 2,
+      bounds: {
+        north: parseFloat(s.lat) + 0.000010,
+        south: parseFloat(s.lat) - 0.000010,
+        east: parseFloat(s.lng) + 0.000020,
+        west: parseFloat(s.lng) - 0.000020
+      }
+    });
+  });
+
+  updateStats();
+}
+
+function buildPath() {
+  const shuffledSpots = [...spots].sort(() => Math.random() - 0.5);
+  const selectedSpots = shuffledSpots.slice(0, 4);
+
+  path = selectedSpots.map(s => ({
+    lat: parseFloat(s.lat),
+    lng: parseFloat(s.lng),
+    id: s.id
+  }));
+}
+
+function createCar() {
+  car = new google.maps.Marker({
+    position: center,
+    map,
+    icon: {
+      path: google.maps.SymbolPath.CIRCLE,
+      scale: 8,
+      fillColor: "#2563eb",
+      fillOpacity: 1,
+      strokeColor: "#ffffff",
+      strokeWeight: 2
+    },
+    label: {
+      text: "🚗",
+      fontSize: "18px"
+    }
+  });
+}
+
+function moveCar() {
+  let i = 0;
+
+  function goToNextSpot() {
+    if (path.length === 0) return;
+
+    if (i >= path.length) {
+      resetRound();
+      buildPath();
+      i = 0;
+    }
+
+    const from = car.getPosition().toJSON();
+    const to = path[i];
+
+    animateCar(from, to, 1800, () => {
+  checkSpot(to);
+
+  //the car is parking for 5 seconds
+  setStatus(`Vehicle parked at ${to.id} (waiting...)`);
+
+  setTimeout(() => {
+    i++;
+    goToNextSpot();
+  }, 5000); // 5 seconds parking time
+});
+  }
+
+  goToNextSpot();
+}
+
+function animateCar(from, to, duration, callback) {
+  const startTime = performance.now();
+
+  function step(currentTime) {
+    const progress = Math.min((currentTime - startTime) / duration, 1);
+
+    const pos = {
+      lat: from.lat + (to.lat - from.lat) * progress,
+      lng: from.lng + (to.lng - from.lng) * progress
+    };
+
+    car.setPosition(pos);
+
+    if (progress < 1) {
+      requestAnimationFrame(step);
+    } else {
+      car.setPosition({
+        lat: Number(to.lat),
+        lng: Number(to.lng)
+      });
+
+      callback();
+    }
+  }
+
+  requestAnimationFrame(step);
+}
+
+function distance(a, b) {
+  return Math.sqrt(
+    Math.pow(a.lat - parseFloat(b.lat), 2) +
+    Math.pow(a.lng - parseFloat(b.lng), 2)
+  ) * 111000;
+}
+
+function checkSpot(pos) {
+  if (currentSpot) {
+    currentSpot.occupied = false;
+
+    currentSpot.rect.setOptions({
+      fillColor: "green",
+      strokeColor: "green"
+    });
+
+    addHistory(`${currentSpot.id} freed`);
+    setStatus(`Vehicle left ${currentSpot.id}`);
+
+    currentSpot = null;
+  }
+
+  let closestSpot = null;
+  let minDistance = Infinity;
+
+  for (let s of spots) {
+    const d = distance(pos, s);
+
+    if (d < minDistance) {
+      minDistance = d;
+      closestSpot = s;
+    }
+  }
+
+  if (closestSpot && minDistance < 2) {
+    closestSpot.occupied = true;
+
+    closestSpot.rect.setOptions({
+      fillColor: "red",
+      strokeColor: "red"
+    });
+
+    currentSpot = closestSpot;
+
+    addHistory(`${closestSpot.id} occupied`);
+    setStatus(`Vehicle parked at ${closestSpot.id}`);
+  }
+
+  updateStats();
+}
+
+function resetRound() {
+  currentSpot = null;
+
+  spots.forEach(s => {
+    s.occupied = false;
+
+    s.rect.setOptions({
+      fillColor: "green",
+      strokeColor: "green"
+    });
+  });
+
+  addHistory("New simulation round started");
+  setStatus("New smooth random route generated");
+  updateStats();
+}
+
+function updateStats() {
+  const total = spots.length;
+  const occupied = spots.filter(s => s.occupied).length;
+  const free = total - occupied;
+  const percent = total ? ((occupied / total) * 100).toFixed(0) : 0;
+
+  document.getElementById("totalSpots").textContent = total;
+  document.getElementById("occupiedSpots").textContent = occupied;
+  document.getElementById("freeSpots").textContent = free;
+  document.getElementById("occupancyRate").textContent = percent + "%";
+}
+
+function setStatus(text) {
+  document.getElementById("status").textContent = text;
+}
+
+function addHistory(text) {
+  const time = new Date().toLocaleTimeString();
+
+  const li = document.createElement("li");
+  li.textContent = `[${time}] ${text}`;
+
+  document.getElementById("history").prepend(li);
+}
+</script>
+<!-- my api key-->
+<script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyCpfK4auvp_khzO2bjigUzHPV6FWPbfybk&callback=initMap" async defer></script>
+
+</body>
+</html>
